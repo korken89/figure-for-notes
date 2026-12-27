@@ -78,23 +78,48 @@ fn import(inbox: &Path, output_name: &FigureName) -> anyhow::Result<String> {
         .max_by_key(|f| f.metadata().and_then(|f| f.modified()).ok())
         .context("No file in inbox")?;
 
-    let dest = format!(
-        "assets/{output_name}.{}",
-        source
-            .path()
-            .extension()
-            .unwrap()
-            .to_string_lossy()
-            .to_lowercase()
-    );
+    let ext = source
+        .path()
+        .extension()
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase();
+    let dest = format!("assets/{output_name}.{ext}");
 
     fs::create_dir_all("assets").context("unable to create assets directory")?;
     if inbox.canonicalize()? == Path::new("assets").canonicalize()? {
         return Err(anyhow!("inbox and assets are the same directory (!?)"));
     }
 
-    fs::copy(source.path(), &dest).context("unable to copy file")?;
+    if ext == "svg" {
+        let content = update_svg_to_dark_mode(&source.path()).context("unable to read svg")?;
+        fs::write(&dest, content).context("unable to write svg")?;
+    } else {
+        fs::copy(source.path(), &dest).context("unable to copy file")?;
+    }
     fs::remove_file(source.path()).context("unable to remove file")?;
 
     Ok(dest)
+}
+
+fn update_svg_to_dark_mode(svg: &Path) -> anyhow::Result<String> {
+    let dark = "<style>@media (prefers-color-scheme: dark){path,text,rect{filter:invert(93%) hue-rotate(180deg)}mask *{filter:none}}</style>";
+    let mut content = fs::read_to_string(svg)?;
+    let is_excalidraw = content.contains("svg-source:excalidraw");
+    let has_darkmode = content.contains("prefers-color-scheme")
+        && content.contains("invert")
+        && content.contains("hue-rotate");
+
+    if is_excalidraw && !has_darkmode {
+        // find where <svg ...> ends, insert style query there
+        let end = content
+            .find("<svg")
+            .and_then(|start| content[start..].find(">").map(|end| start + end))
+            .ok_or(anyhow!("No svg tag found"))?
+            + 1;
+
+        content.insert_str(end, dark);
+    }
+
+    Ok(content)
 }
